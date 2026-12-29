@@ -1,19 +1,52 @@
-document.addEventListener('DOMContentLoaded', () => {
-    const repoNameEl = document.getElementById('repo-name') as HTMLParagraphElement;
-    const lastSyncEl = document.getElementById('last-sync-time') as HTMLSpanElement;
-    const btnSync = document.getElementById('btn-sync') as HTMLButtonElement;
-    const btnRepo = document.getElementById('btn-repo') as HTMLButtonElement;
-    const btnSettings = document.getElementById('btn-settings') as HTMLButtonElement;
+import { GitHubAPI } from './github/api';
+import { parseRepo } from './config';
 
-    // Load data from storage
-    chrome.storage.sync.get(['github_repo'], (items) => {
-        if (items.github_repo) {
-            repoNameEl.textContent = items.github_repo as string;
-        } else {
+interface Connection {
+    api: GitHubAPI;
+    fullName: string;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const byId = (id: string) => document.getElementById(id)!;
+    const repoNameEl = byId('repo-name');
+    const lastSyncEl = byId('last-sync-time');
+    const syncMessageEl = byId('sync-message');
+    const badgeEl = byId('connection-badge');
+    const totalEl = byId('total-solves');
+    const streakEl = byId('current-streak');
+    const btnSync = byId('btn-sync') as HTMLButtonElement;
+    const btnStats = byId('btn-stats') as HTMLButtonElement;
+
+    let solutionPaths: string[] = [];
+
+    async function getConnection(): Promise<Connection | null> {
+        const items = await chrome.storage.sync.get(['github_token', 'github_owner', 'github_repo']);
+        const target = parseRepo((items.github_repo as string) || '', items.github_owner as string);
+        const token = items.github_token as string;
+
+        const connected = !!token && !!target;
+        badgeEl.textContent = connected ? 'Connected' : token ? 'No repository' : 'Not connected';
+        badgeEl.classList.toggle('connected', connected);
+        badgeEl.classList.toggle('disconnected', !connected);
+        if (!target) {
             repoNameEl.textContent = 'Not Configured';
-            repoNameEl.style.color = '#ef4444';
+            return null;
         }
-    });
+        const fullName = [target.owner, target.repo].filter(Boolean).join('/');
+        repoNameEl.textContent = fullName;
+        if (!token) return null;
+
+        const api = new GitHubAPI(token);
+        if (target.owner) return { api, fullName };
+        return { api, fullName: `${(await api.getUser()).login}/${target.repo}` };
+    }
+
+    async function showLastSync() {
+        const { last_sync } = await chrome.storage.local.get(['last_sync']) as any;
+        if (!last_sync) return;
+        lastSyncEl.textContent = new Date(last_sync.date).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+        syncMessageEl.textContent = last_sync.ok ? '' : last_sync.message;
+    }
 
     // Calculate Day Streak from solved history YYYY-MM-DD dates
     function calculateStreak(history: any[]): number {
@@ -41,7 +74,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         
         let streak = 0;
-        let checkDate = new Date(latestDate);
+        const checkDate = new Date(`${latestDate}T00:00:00`); // Local time; a bare date would be read as UTC
         
         for (const dateStr of solvedDates) {
             const curDateStr = `${checkDate.getFullYear()}-${String(checkDate.getMonth() + 1).padStart(2, '0')}-${String(checkDate.getDate()).padStart(2, '0')}`;
@@ -56,133 +89,83 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Load and update statistics on popup open
-    function updateStats() {
-        chrome.storage.sync.get(['github_token', 'github_repo'], (syncItems) => {
-            if (syncItems.github_token && syncItems.github_repo) {
-                const headers = {
-                    'Authorization': `token ${syncItems.github_token}`,
-                    'Accept': 'application/vnd.github.v3+json'
-                };
-
-                // Fetch 1: Git Tree API for absolute total solved count
-                const treePromise = fetch(`https://api.github.com/repos/${syncItems.github_repo}/git/trees/main?recursive=1`, { headers })
-                    .then(res => res.status === 404 ? fetch(`https://api.github.com/repos/${syncItems.github_repo}/git/trees/master?recursive=1`, { headers }) : res)
-                    .then(res => res.json())
-                    .catch(() => ({ tree: [] }));
-
-                // Fetch 2: Commits API to reconstruct active history for Today count and Streaks
-                const commitsPromise = fetch(`https://api.github.com/repos/${syncItems.github_repo}/commits?per_page=100`, { headers })
-                    .then(res => res.json())
-                    .catch(() => []);
-
-                Promise.all([treePromise, commitsPromise])
-                    .then(([treeData, commitsData]) => {
-                        let totalSolved = 0;
-                        
-                        // 1. Calculate Total Solved from Repository Tree
-                        if (treeData.tree && Array.isArray(treeData.tree)) {
-                            const solutionDirs = new Set(
-                                treeData.tree
-                                    .filter((file: any) => {
-                                        const path = file.path;
-                                        const isPlatform = path.startsWith('LeetCode/') || 
-                                                           path.startsWith('CodeChef/') || 
-                                                           path.startsWith('HackerRank/');
-                                        return isPlatform && (path.includes('/Solution.') || path.endsWith('/metadata.json'));
-                                    })
-                                    .map((file: any) => {
-                                        const parts = file.path.split('/');
-                                        parts.pop(); // remove file name
-                                        return parts.join('/');
-                                    })
-                            );
-                            totalSolved = solutionDirs.size;
-                        }
-
-                        // 2. Parse commits to rebuild timeline
-                        const history: any[] = [];
-                        if (Array.isArray(commitsData)) {
-                            for (const item of commitsData) {
-                                const message = item.commit?.message || '';
-                                const date = item.commit?.author?.date || item.commit?.committer?.date;
-                                if (date && message.toLowerCase().startsWith('add solution')) {
-                                    history.push({ date });
-                                }
-                            }
-                        }
-
-                        // 3. Calculate Day Streak
-                        const streak = calculateStreak(history);
-
-                        // Render UI
-                        document.getElementById('total-solves')!.textContent = totalSolved.toString();
-                        document.getElementById('current-streak')!.textContent = streak.toString();
-
-                        // Sync history back to local storage as a cache
-                        if (history.length > 0) {
-                            chrome.storage.local.set({ synced_submissions: history });
-                        }
-                    })
-                    .catch(err => {
-                        console.error('Failed to update stats from GitHub APIs:', err);
-                        // Local storage fallback
-                        chrome.storage.local.get({ synced_submissions: [] }, (localRes) => {
-                            const history = localRes.synced_submissions as any[];
-                            const streak = calculateStreak(history);
-                            
-                            document.getElementById('total-solves')!.textContent = history.length.toString();
-                            document.getElementById('current-streak')!.textContent = streak.toString();
-                        });
-                    });
-            } else {
-                document.getElementById('total-solves')!.textContent = '0';
-                document.getElementById('current-streak')!.textContent = '0';
+    async function updateStats() {
+        let history: any[] = [];
+        let total = 0;
+        try {
+            const connection = await getConnection();
+            if (connection) {
+                const { api, fullName } = connection;
+                const [tree, commits] = await Promise.all([
+                    api.request(`/repos/${fullName}/git/trees/HEAD?recursive=1`), // Absolute total solved count
+                    api.request(`/repos/${fullName}/commits?per_page=100`) // Active history for the streak
+                ]);
+                solutionPaths = tree.tree
+                    .map((file: any) => file.path as string)
+                    .filter((path: string) => /^(LeetCode|CodeChef|HackerRank)\/.*\/Solution\.[^/]+$/.test(path));
+                total = new Set(solutionPaths.map(path => path.slice(0, path.lastIndexOf('/')))).size;
+                history = commits
+                    .filter((item: any) => /^(add|update) solution/i.test(item.commit?.message || ''))
+                    .map((item: any) => ({ date: item.commit.author?.date || item.commit.committer?.date }));
             }
-        });
+        } catch (error) {
+            console.error('Failed to update stats from GitHub APIs:', error);
+            // Local storage fallback
+            const local = await chrome.storage.local.get({ synced_submissions: [] });
+            history = local.synced_submissions as any[];
+            total = new Set(history.filter(h => h.problemName).map(h => `${h.platform}/${h.problemName}`)).size;
+        }
+        totalEl.textContent = String(total);
+        streakEl.textContent = String(calculateStreak(history));
+        btnStats.disabled = solutionPaths.length === 0;
     }
 
-    // Initialize stats
+    btnStats.disabled = true;
     updateStats();
+    showLastSync();
 
     // Open settings page
-    btnSettings.addEventListener('click', () => {
-        chrome.runtime.openOptionsPage();
-    });
+    byId('btn-settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 
     // Open repository in new tab
-    btnRepo.addEventListener('click', () => {
-        chrome.storage.sync.get(['github_repo'], (items) => {
-            if (items.github_repo) {
-                window.open(`https://github.com/${items.github_repo}`, '_blank');
-            } else {
-                alert('Please configure a repository in Settings first.');
-            }
+    byId('btn-repo').addEventListener('click', async () => {
+        const connection = await getConnection().catch(() => null);
+        if (connection) chrome.tabs.create({ url: `https://github.com/${connection.fullName}` });
+        else syncMessageEl.textContent = 'Connect GitHub and choose a repository in Settings first.';
+    });
+
+    // Download the list of solved problems as a spreadsheet
+    btnStats.addEventListener('click', () => {
+        const rows = solutionPaths.map(path => {
+            const parts = path.split('/');
+            const difficulty = parts.length > 3 ? parts[1] : '';
+            return [parts[0], difficulty, parts[parts.length - 2], parts[parts.length - 1].split('.').pop()!];
         });
+        const csv = [['Platform', 'Difficulty', 'Problem', 'File type'], ...rows]
+            .map(row => row.map(cell => `"${cell.replace(/"/g, '""')}"`).join(','))
+            .join('\r\n');
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
+        link.download = 'synqora-stats.csv';
+        link.click();
     });
 
     // Trigger real manual sync
-    btnSync.addEventListener('click', () => {
-        const originalText = btnSync.textContent;
+    btnSync.addEventListener('click', async () => {
         btnSync.textContent = 'Syncing...';
         btnSync.disabled = true;
+        syncMessageEl.textContent = '';
 
-        chrome.runtime.sendMessage({ type: 'FORCE_SYNC' }, (response) => {
-            setTimeout(() => {
-                btnSync.textContent = 'Synced!';
-                btnSync.classList.add('success');
-                
-                const now = new Date();
-                lastSyncEl.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const result = await chrome.runtime.sendMessage({ type: 'FORCE_SYNC' })
+            .catch((error) => ({ ok: false, error: error.message }));
+        btnSync.textContent = !result.ok ? 'Sync Failed' : result.pushed ? `Synced ${result.pushed}` : 'Up to Date';
+        await showLastSync();
+        if (!result.ok) syncMessageEl.textContent = result.error;
+        await updateStats();
 
-                // Refresh stats
-                updateStats();
-
-                setTimeout(() => {
-                    btnSync.textContent = originalText;
-                    btnSync.disabled = false;
-                    btnSync.classList.remove('success');
-                }, 2000);
-            }, 1000);
-        });
+        setTimeout(() => {
+            btnSync.textContent = 'Sync Now';
+            btnSync.disabled = false;
+        }, 2000);
     });
 });

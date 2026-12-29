@@ -4,12 +4,25 @@
     {
       "src": "api/token.ts",
       "use": "@vercel/node"
+    },
+    {
+      "src": "api/revoke.ts",
+      "use": "@vercel/node"
     }
   ],
   "routes": [
     {
       "src": "/api/token",
       "dest": "api/token.ts",
+      "headers": {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Allow-Methods": "POST,OPTIONS"
+      }
+    },
+    {
+      "src": "/api/revoke",
+      "dest": "api/revoke.ts",
       "headers": {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Headers": "Content-Type",

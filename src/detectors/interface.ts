@@ -20,7 +20,7 @@ export interface SubmissionData {
     problemNumber?: string;
     difficulty: string;
     language: string;
-    code: string;
+    code: string; // Empty when the background script still has to read it from the editor
     runtime?: string;
     memory?: string;
     submissionUrl?: string;

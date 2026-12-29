@@ -1,4 +1,5 @@
 import { IPlatformDetector, SubmissionData } from './interface';
+import { watchForSuccess } from './watch';
 
 export class HackerRankDetector implements IPlatformDetector {
     getPlatformName(): string {
@@ -8,47 +9,39 @@ export class HackerRankDetector implements IPlatformDetector {
     startObserving(onAccepted: (submission: SubmissionData) => void): void {
         console.log('Started observing HackerRank...');
 
-        // 1. Check immediately on load
-        if (this.checkSuccess()) {
-            console.log('HackerRank Congratulations detected immediately on load!');
-            this.extractAndSend(onAccepted);
-            setTimeout(() => this.startObserving(onAccepted), 5000);
-            return;
+        watchForSuccess(
+            () => {
+                const slug = this.getChallengeSlug();
+                return slug && this.checkSuccess() ? slug : null;
+            },
+            (slug) => this.extractAndSend(slug, onAccepted)
+        );
+    }
+
+    /** Only challenge pages count, so a contest page saying "Congratulations" is not saved. */
+    private getChallengeSlug(): string | null {
+        return window.location.pathname.match(/\/challenges\/([^/]+)/)?.[1] || null;
+    }
+
+    private getLanguage(): string {
+        // The visible name ("Python 3") is next to this input, a few levels up
+        let el = document.querySelector('input[aria-label="Select Your Coding Language"], [role="combobox"][aria-label*="Language"]')?.parentElement;
+        for (let i = 0; i < 4 && el; i++, el = el.parentElement) {
+            const text = el.textContent?.trim();
+            if (text) return text;
         }
-
-        // 2. Otherwise start MutationObserver
-        const observer = new MutationObserver((mutations) => {
-            for (const mutation of mutations) {
-                if (mutation.type === 'childList') {
-                    if (this.checkSuccess()) {
-                        console.log('HackerRank Congratulations detected via mutation!');
-                        this.extractAndSend(onAccepted);
-                        observer.disconnect();
-                        setTimeout(() => this.startObserving(onAccepted), 5000);
-                        break;
-                    }
-                }
-            }
-        });
-
-        observer.observe(document.body, { childList: true, subtree: true });
+        return document.querySelector('.select2-selection__rendered, [class*="language-select"]')?.textContent?.trim() || '';
     }
 
     private checkSuccess(): boolean {
         const text = document.body.innerText?.toLowerCase() || '';
-        return text.includes('congratulations') || 
-               text.includes('congrats') || 
-               text.includes('you solved this challenge');
+        if (text.includes('you solved this challenge')) return true;
+        // "Run Code" also congratulates the user, for the sample test cases only
+        if (/passed the sample test case/.test(text)) return false;
+        return text.includes('congratulations') || text.includes('congrats');
     }
 
-    private extractAndSend(onAccepted: (submission: SubmissionData) => void): void {
-        const urlParts = window.location.pathname.split('/');
-        const challengeIdx = urlParts.indexOf('challenges');
-        let problemSlug = 'Unknown';
-        if (challengeIdx !== -1 && urlParts[challengeIdx + 1]) {
-            problemSlug = urlParts[challengeIdx + 1];
-        }
-
+    private extractAndSend(problemSlug: string, onAccepted: (submission: SubmissionData) => void): void {
         // Fallback title parsed from the URL (e.g. "arrays-ds" -> "Arrays Ds")
         let problemName = problemSlug.replace(/_/g, ' ').split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 
@@ -58,15 +51,14 @@ export class HackerRankDetector implements IPlatformDetector {
             problemName = titleEl.textContent.trim();
         }
 
-        const langDropdown = document.querySelector('.select2-selection__rendered, [class*="language-select"]');
-        const language = langDropdown ? langDropdown.textContent || 'unknown' : 'unknown';
+        const language = this.getLanguage();
 
         const submission: SubmissionData = {
             platform: this.getPlatformName(),
             problemName: problemName.trim(),
             difficulty: '', // Disabled difficulty categorisation for HackerRank as requested
-            language: language.toLowerCase().trim(),
-            code: '// HackerRank code extraction placeholder', // Will be filled from Monaco/editor query
+            language,
+            code: '', // Filled in from the page's editor by the background script
             submissionDate: new Date().toISOString(),
             submissionUrl: window.location.href,
         };

@@ -127,6 +127,12 @@ body {
   box-shadow: 0 0 10px rgba(16, 185, 129, 0.15);
 }
 
+.status-badge.disconnected {
+  background-color: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.25);
+}
+
 .repo-info {
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--glass-border);
@@ -158,6 +164,13 @@ body {
 .last-sync span {
   font-weight: 500;
   color: #818cf8;
+}
+
+.sync-message:not(:empty) {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #f87171;
 }
 
 .stats-grid {
@@ -247,6 +260,83 @@ body {
 .btn.secondary:hover {
   background: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.15);
+}
+
+.btn.danger {
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.btn.danger:hover {
+  background: rgba(239, 68, 68, 0.22);
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.btn[hidden] {
+  display: none;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.account-status {
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: #cbd5e1;
+}
+
+.settings-status:not(:empty) {
+  font-size: 13px;
+  color: #a5b4fc;
+}
+
+#repair-status:not(:empty) {
+  margin-top: 12px;
+}
+
+.settings-group[hidden] {
+  display: none;
+}
+
+.settings-status.error {
+  color: #f87171;
+}
+
+.dialog {
+  max-width: 440px;
+  margin: auto;
+  padding: 24px;
+  color: var(--text-primary);
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  box-shadow: var(--shadow-md);
+}
+
+.dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.dialog h2 {
+  font-size: 17px;
+  margin-bottom: 8px;
+}
+
+.dialog p {
+  color: #cbd5e1;
+  margin-bottom: 20px;
+}
+
+.dialog .button-row {
+  justify-content: flex-end;
 }
 
 .icon-btn {

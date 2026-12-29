@@ -10,23 +10,24 @@
     <div class="app-container">
       <header class="header">
         <h1>Synqora</h1>
-        <div class="status-badge connected">Connected</div>
+        <div class="status-badge" id="connection-badge">Checking</div>
       </header>
       
       <main class="dashboard">
         <section class="repo-info">
           <h2>Repository</h2>
-          <p id="repo-name">ASingh2425/DSA_Practice</p>
-          <p class="last-sync">Recent Sync: <span id="last-sync-time">Just now</span></p>
+          <p id="repo-name">–</p>
+          <p class="last-sync">Recent Sync: <span id="last-sync-time">Never</span></p>
+          <p class="sync-message" id="sync-message" role="status"></p>
         </section>
 
         <section class="stats-grid">
           <div class="stat-card">
-            <span class="stat-value" id="total-solves">142</span>
+            <span class="stat-value" id="total-solves">–</span>
             <span class="stat-label">Total Solved</span>
           </div>
           <div class="stat-card">
-            <span class="stat-value" id="current-streak">12</span>
+            <span class="stat-value" id="current-streak">–</span>
             <span class="stat-label">Day Streak</span>
           </div>
         </section>
