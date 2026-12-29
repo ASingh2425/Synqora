@@ -1,4 +1,15 @@
 import { IPlatformDetector, SubmissionData } from './interface';
+import { watchForSuccess } from './watch';
+
+const ACCEPTED_STATUS_CODE = 10;
+
+interface SubmissionDetails {
+    code: string;
+    language: string;
+    runtime?: string;
+    memory?: string;
+    accepted: boolean;
+}
 
 export class LeetCodeDetector implements IPlatformDetector {
     getPlatformName(): string {
@@ -7,156 +18,158 @@ export class LeetCodeDetector implements IPlatformDetector {
 
     startObserving(onAccepted: (submission: SubmissionData) => void): void {
         console.log('Started observing LeetCode...');
-
-        // LeetCode is a SPA, so we need to observe DOM mutations for the "Accepted" state
-        const observer = new MutationObserver((mutations) => {
-            for (const mutation of mutations) {
-                if (mutation.type === 'childList') {
-                    // success banner or intercept the GraphQL submission response.
-                    const successSelectors = '[data-e2e-locator="submission-result"], [data-e2e-locator="console-result"], .text-green-s, .text-success, [class*="success"]';
-                    const successElements = document.querySelectorAll(successSelectors);
-                    
-                    let isAccepted = false;
-                    successElements.forEach(el => {
-                        if (el.textContent?.includes('Accepted')) {
-                            isAccepted = true;
-                        }
-                    });
-
-                    if (isAccepted) {
-                        console.log('LeetCode Accepted submission detected!');
-                        this.extractAndSend(onAccepted);
-                        // Temporarily disconnect to prevent duplicate triggers for the same submission
-                        observer.disconnect();
-                        
-                        // Reconnect after some time or on navigation
-                        setTimeout(() => this.startObserving(onAccepted), 5000);
-                        break;
-                    }
-                }
-            }
-        });
-
-        observer.observe(document.body, { childList: true, subtree: true });
+        watchForSuccess(() => this.getAcceptedKey(), (key) => this.extractAndSend(key, onAccepted));
     }
 
-    private async fetchProblemMeta(problemSlug: string): Promise<{ difficulty: string, problemNumber: string, title: string } | null> {
+    private getSlug(): string | null {
+        return window.location.pathname.match(/^\/problems\/([^/]+)/)?.[1] || null;
+    }
+
+    private getSubmissionId(): string | null {
+        return window.location.pathname.match(/\/submissions\/(?:detail\/)?(\d+)/)?.[1] || null;
+    }
+
+    private hasAcceptedText(selector: string): boolean {
+        return Array.from(document.querySelectorAll(selector)).some(el => el.textContent?.includes('Accepted'));
+    }
+
+    /**
+     * "console-result" is deliberately not used: it is the result of the Run button, which also
+     * says "Accepted" although nothing was submitted.
+     */
+    private getAcceptedKey(): string | null {
+        const slug = this.getSlug();
+        if (!slug) return null;
+        const id = this.getSubmissionId();
+        if (this.hasAcceptedText('[data-e2e-locator="submission-result"], [class*="success__"]')) return `${slug}/${id || 'latest'}`;
+        // If LeetCode renames that element, a green "Accepted" on one submission's page still
+        // counts; extractAndSend then confirms it with LeetCode.
+        if (id && this.hasAcceptedText('.text-green-s, .text-success')) return `${slug}/${id}/unconfirmed`;
+        return null;
+    }
+
+    private async graphql(query: string, variables: Record<string, unknown>): Promise<any> {
         try {
-            const query = `
-                query questionTitle($titleSlug: String!) {
-                    question(titleSlug: $titleSlug) {
-                        questionFrontendId
-                        title
-                        difficulty
-                    }
-                }
-            `;
+            const csrf = document.cookie.match(/(?:^|; )csrftoken=([^;]+)/)?.[1];
             const response = await fetch('https://leetcode.com/graphql', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
+                    ...(csrf ? { 'x-csrftoken': csrf } : {})
                 },
-                body: JSON.stringify({
-                    query,
-                    variables: { titleSlug: problemSlug }
-                })
+                body: JSON.stringify({ query, variables })
             });
-            if (!response.ok) return null;
-            const res = await response.json();
-            const q = res.data?.question;
-            if (q) {
-                return {
-                    difficulty: q.difficulty, // "Easy", "Medium", "Hard"
-                    problemNumber: q.questionFrontendId, // "4"
-                    title: q.title // "Median of Two Sorted Arrays"
-                };
-            }
-            return null;
+            return response.ok ? (await response.json()).data : null;
         } catch (e) {
-            console.error('Failed to fetch LeetCode metadata from GraphQL:', e);
+            console.error('LeetCode GraphQL request failed:', e);
             return null;
         }
     }
 
-    private async extractAndSend(onAccepted: (submission: SubmissionData) => void): Promise<void> {
+    private async fetchProblemMeta(slug: string): Promise<{ difficulty: string, problemNumber: string, title: string } | null> {
+        const data = await this.graphql(`
+            query questionTitle($titleSlug: String!) {
+                question(titleSlug: $titleSlug) {
+                    questionFrontendId
+                    title
+                    difficulty
+                }
+            }
+        `, { titleSlug: slug });
+        const q = data?.question;
+        return q ? { difficulty: q.difficulty, problemNumber: q.questionFrontendId, title: q.title } : null;
+    }
+
+    /** The exact code and language LeetCode judged, whatever the editor shows now. */
+    private async fetchSubmission(id: string): Promise<SubmissionDetails | null> {
+        const data = await this.graphql(`
+            query submissionDetails($submissionId: Int!) {
+                submissionDetails(submissionId: $submissionId) {
+                    code
+                    statusCode
+                    runtimeDisplay
+                    memoryDisplay
+                    lang { name }
+                }
+            }
+        `, { submissionId: Number(id) });
+        const s = data?.submissionDetails;
+        if (!s?.code) return null;
+        return {
+            code: s.code,
+            language: s.lang?.name || '',
+            runtime: s.runtimeDisplay || undefined,
+            memory: s.memoryDisplay || undefined,
+            accepted: s.statusCode === ACCEPTED_STATUS_CODE
+        };
+    }
+
+    /** Used only when the GraphQL API is unavailable. */
+    private scrapeProblemMeta(slug: string) {
+        const meta = {
+            title: slug.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' '),
+            problemNumber: '',
+            difficulty: 'Unknown'
+        };
+        const titleEl = Array.from(document.querySelectorAll('h1, div.text-title-large, div.text-lg.text-label-1, h4, [class*="title"]'))
+            .find(el => /^\d+\.\s*\S/.test(el.textContent?.trim() || ''));
+        const match = titleEl?.textContent?.trim().match(/^(\d+)\.\s*(.*)/);
+        if (match) {
+            meta.problemNumber = match[1];
+            meta.title = match[2];
+        }
+
+        // The difficulty badge sits close to the title
+        let parent = titleEl?.parentElement;
+        for (let i = 0; i < 4 && parent; i++) {
+            const badge = Array.from(parent.querySelectorAll('div, span'))
+                .find(el => ['Easy', 'Medium', 'Hard'].includes(el.textContent?.trim() || ''));
+            if (badge) {
+                meta.difficulty = badge.textContent!.trim();
+                break;
+            }
+            parent = parent.parentElement;
+        }
+        return meta;
+    }
+
+    private scrapeLanguage(): string {
+        const names = ['c++', 'java', 'python', 'python3', 'javascript', 'typescript', 'c', 'c#', 'rust', 'go', 'ruby', 'swift',
+            'kotlin', 'scala', 'php', 'dart', 'racket', 'erlang', 'elixir', 'mysql', 'ms sql server', 'oracle', 'postgresql', 'pandas', 'bash'];
+        // The examples have a language switch too (role="group"); the editor's button comes after it
+        const button = Array.from(document.querySelectorAll('button'))
+            .find(b => !b.closest('[role="group"]') && !b.hasAttribute('aria-pressed') && names.includes(b.textContent?.trim().toLowerCase() || ''));
+        return button?.textContent?.trim() || '';
+    }
+
+    private async extractAndSend(key: string, onAccepted: (submission: SubmissionData) => void): Promise<void> {
         try {
-            // Extract Problem Name from the URL or DOM
-            const urlParts = window.location.pathname.split('/');
-            const problemSlug = urlParts[2]; // 'two-sum'
-            
-            // 1. Try querying LeetCode's GraphQL API for bulletproof metadata
-            const meta = await this.fetchProblemMeta(problemSlug);
+            const slug = this.getSlug();
+            if (!slug) return;
+            const id = this.getSubmissionId();
+            const submissionUrl = window.location.href;
+            const scrapedLanguage = this.scrapeLanguage();
 
-            let problemName = meta?.title || problemSlug.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
-            let problemNumber = meta?.problemNumber || '';
-            let difficulty = meta?.difficulty || 'Unknown';
+            const [apiMeta, details] = await Promise.all([
+                this.fetchProblemMeta(slug),
+                id ? this.fetchSubmission(id) : null
+            ]);
+            if (details && !details.accepted) return;
+            if (!details && key.endsWith('/unconfirmed')) return;
 
-            // 2. Fallback to DOM Scraper only if GraphQL fails
-            if (!meta) {
-                const titleEl = document.querySelector('div.text-title-large, div.text-lg.text-label-1, h4, [class*="title"]');
-                if (titleEl && titleEl.textContent) {
-                    const match = titleEl.textContent.trim().match(/^(\d+)\.\s*(.*)/);
-                    if (match) {
-                        problemNumber = match[1];
-                        problemName = match[2];
-                    }
-                }
-
-                // Proximity-based search relative to title
-                if (titleEl) {
-                    let parent = titleEl.parentElement;
-                    for (let i = 0; i < 4 && parent; i++) {
-                        const badge = Array.from(parent.querySelectorAll('div, span')).find(el => {
-                            const text = el.textContent?.trim();
-                            return text === 'Easy' || text === 'Medium' || text === 'Hard';
-                        });
-                        if (badge) {
-                            difficulty = badge.textContent!.trim();
-                            break;
-                        }
-                        parent = parent.parentElement;
-                    }
-                }
-
-                // Global CSS fallback
-                if (difficulty === 'Unknown') {
-                    const easyEl = document.querySelector('.text-easy-s, .text-difficulty-easy, .text-green-s, .text-olive');
-                    const mediumEl = document.querySelector('.text-medium-s, .text-difficulty-medium, .text-yellow, .text-orange, .text-brand-orange');
-                    const hardEl = document.querySelector('.text-hard-s, .text-difficulty-hard, .text-pink, .text-red, .text-red-s');
-                    
-                    if (easyEl && easyEl.textContent?.trim() === 'Easy') difficulty = 'Easy';
-                    else if (mediumEl && mediumEl.textContent?.trim() === 'Medium') difficulty = 'Medium';
-                    else if (hardEl && hardEl.textContent?.trim() === 'Hard') difficulty = 'Hard';
-                }
-            }
-
-            // Extract language
-            let language = 'Unknown';
-            const buttons = Array.from(document.querySelectorAll('button'));
-            const langButton = buttons.find(b => {
-                const text = b.textContent?.trim().toLowerCase() || '';
-                return ['cpp', 'c++', 'java', 'python', 'python3', 'javascript', 'typescript', 'c', 'c#', 'rust', 'golang', 'go'].includes(text);
-            });
-            if (langButton) {
-                language = langButton.textContent?.trim() || 'Unknown';
-            }
-
-            // Fallback DOM code scraping (since Monaco virtualizes DOM, this might only get visible lines)
-            const codeLines = Array.from(document.querySelectorAll('.view-line'));
-            const fallbackCode = codeLines.map(line => line.textContent || '').join('\n');
-
-            const submission: SubmissionData = {
+            const meta = apiMeta || this.scrapeProblemMeta(slug);
+            onAccepted({
                 platform: this.getPlatformName(),
-                problemName: problemName,
-                problemNumber: problemNumber,
-                difficulty: difficulty,
-                language: language.toLowerCase(),
-                code: fallbackCode || `// Solution for ${problemName}`, // Will be overwritten by background script using Monaco API if successful
+                problemName: meta.title,
+                problemNumber: meta.problemNumber,
+                difficulty: meta.difficulty,
+                language: details?.language || scrapedLanguage,
+                code: details?.code || '',
+                runtime: details?.runtime,
+                memory: details?.memory,
                 submissionDate: new Date().toISOString(),
-                submissionUrl: window.location.href,
-            };
-
-            onAccepted(submission);
+                submissionUrl
+            });
         } catch (error) {
             console.error('Error extracting LeetCode submission:', error);
         }

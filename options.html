@@ -26,7 +26,11 @@
             <small>Enter the repository where your solutions will be saved.</small>
           </div>
           
-          <button id="btn-auth" class="btn primary">Authenticate with GitHub</button>
+          <p id="account-status" class="account-status">Not connected to GitHub.</p>
+          <div class="button-row">
+            <button id="btn-auth" class="btn primary">Authenticate with GitHub</button>
+            <button id="btn-disconnect" class="btn danger" hidden>Disconnect GitHub</button>
+          </div>
 
           <div id="advanced-wrapper" style="display: none; margin-top: 20px; border-top: 1px solid var(--border-color); padding-top: 20px;">
             <div class="form-control">
@@ -52,16 +56,15 @@
           <h2>Preferences</h2>
           <div class="form-control checkbox">
             <input type="checkbox" id="auto-sync" checked />
-            <label for="auto-sync">Enable Auto Sync</label>
+            <label for="auto-sync">Enable Auto Sync (when off, solutions wait until you press Sync Now)</label>
           </div>
-          <div class="form-control checkbox">
-            <input type="checkbox" id="update-readme" checked />
-            <label for="update-readme">Automatically Update README.md</label>
-          </div>
-          <div class="form-control checkbox">
-            <input type="checkbox" id="dark-mode-toggle" checked />
-            <label for="dark-mode-toggle">Dark Mode</label>
-          </div>
+        </section>
+
+        <section class="settings-group" id="repair-section" hidden>
+          <h2>Repair Old Files</h2>
+          <p class="account-status">Versions before 1.0.3 saved many solutions as Solution.txt. This gives them the right extension (.py, .sql, .java...) in a single commit.</p>
+          <button id="btn-repair" class="btn secondary">Fix .txt Files</button>
+          <p id="repair-status" class="settings-status" role="status"></p>
         </section>
 
         <!-- Developer Message Card -->
@@ -75,10 +78,22 @@
         </section>
 
         <section class="actions">
+          <p id="settings-status" class="settings-status" role="status"></p>
           <button id="btn-save" class="btn primary">Save Settings</button>
         </section>
       </main>
     </div>
+
+    <dialog id="disconnect-dialog" class="dialog">
+      <form method="dialog">
+        <h2>Disconnect GitHub?</h2>
+        <p>Synqora will lose access to your GitHub account on every device, and solutions still waiting to sync will be discarded. Your repository and the solutions in it stay as they are.</p>
+        <div class="button-row">
+          <button class="btn secondary" value="cancel">Cancel</button>
+          <button class="btn danger" value="confirm">Disconnect</button>
+        </div>
+      </form>
+    </dialog>
     <script type="module" src="/src/options.ts"></script>
   </body>
 </html>

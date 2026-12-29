@@ -35,11 +35,15 @@ No more installing separate tools. Synqora detects accepted submissions dynamica
 *   📁 `CodeChef/[Difficulty_Bracket]/[Problem Code]/Solution.[ext]`
 *   📁 `HackerRank/[Challenge Name]/Solution.[ext]`
 
+The extension follows the language you submitted in (`Solution.py`, `Solution.cpp`, `Solution.sql`, ...). Submitting the same code twice does not create a second commit.
+
 ### 2. Monaco Editor Memory Querying
 Modern coding platforms virtualize the DOM to render only visible lines of code. Standard scrapers truncate long solutions. Synqora executes a script directly in the page's `MAIN` world, bypasses isolation barriers, and queries the active Monaco editor model (`window.monaco.editor`) to extract the **entire code buffer** with absolute fidelity.
 
 ### 3. Bulletproof Metadata via GraphQL
 On LeetCode, instead of reading volatile class names that change with layout updates, Synqora communicates with LeetCode's public GraphQL API using the problem slug. It pulls the exact problem number, difficulty, and title, ensuring reliability even on submissions detail pages.
+
+On LeetCode the code itself is also read from the accepted submission, so later edits in the editor never end up in your repository. CodeChef's Ace editor is supported in the same way as Monaco.
 
 ### 4. CodeChef Rating Brackets
 CodeChef lists numeric difficulty ratings (e.g. `1450`) rather than standard category words. Synqora extracts this rating and dynamically groups it into developer-friendly directories:
@@ -84,8 +88,8 @@ sequenceDiagram
 ### Local Installation (Developer Mode)
 1.  Clone this repository:
     ```bash
-    git clone https://github.com/ASingh2425/code_extension.git
-    cd code_extension
+    git clone https://github.com/ASingh2425/Synqora.git
+    cd Synqora
     ```
 2.  Install dependencies and build the extension:
     ```bash
@@ -102,8 +106,14 @@ sequenceDiagram
 
 Synqora uses a Serverless OAuth proxy function to securely exchange Github authorization codes for access tokens, avoiding the exposure of credentials.
 
+### Repairing old `.txt` files
+Versions before 1.0.3 saved many solutions as `Solution.txt`. **Synqora Settings** has a **Fix .txt Files** button that renames them to the right extension in one commit.
+
+### Disconnecting GitHub
+Open **Synqora Settings** and press **Disconnect GitHub**. This removes Synqora from your authorized GitHub apps and deletes the stored token. Your repository is not changed. If you remove the extension without disconnecting first, Chrome opens GitHub's page for Synqora, where you can press **Revoke access**.
+
 ### Deploying Your Own Proxy (Optional)
-This repository includes a serverless Vercel function inside `api/token.ts`. To deploy your own instance:
+This repository includes a serverless Vercel functions `api/token.ts` (sign in) and `api/revoke.ts` (disconnect). To deploy your own instance:
 1.  Register a new **OAuth Application** in your GitHub account (**Settings** ➡️ **Developer settings** ➡️ **OAuth Apps**).
     *   **Authorization callback URL**: `https://<YOUR_EXTENSION_ID>.chromiumapp.org/`
 2.  Deploy this workspace to **Vercel** (`vercel --prod`).

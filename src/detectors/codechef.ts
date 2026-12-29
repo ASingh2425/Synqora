@@ -1,4 +1,6 @@
 import { IPlatformDetector, SubmissionData } from './interface';
+import { watchForSuccess } from './watch';
+import { normalizeLanguage } from '../languages';
 
 export class CodeChefDetector implements IPlatformDetector {
     getPlatformName(): string {
@@ -8,31 +10,25 @@ export class CodeChefDetector implements IPlatformDetector {
     startObserving(onAccepted: (submission: SubmissionData) => void): void {
         console.log('Started observing CodeChef...');
 
-        // 1. Check immediately on load (crucial if CodeChef redirects to a static solution page)
-        if (this.checkSuccess()) {
-            console.log('CodeChef Correct Answer detected immediately on load!');
-            this.extractAndSend(onAccepted);
-            // Re-trigger observer in 5 seconds to observe future actions
-            setTimeout(() => this.startObserving(onAccepted), 5000);
-            return;
+        watchForSuccess(
+            () => {
+                const problem = this.getProblemCode();
+                return problem && this.checkSuccess() ? problem : null;
+            },
+            () => this.extractAndSend(onAccepted)
+        );
+    }
+
+    /** Only pages of one problem count, so contest and skill-test pages are not saved as "problems". */
+    private getProblemCode(): string | null {
+        const path = window.location.pathname;
+        const fromUrl = path.match(/\/(?:problems|submit)\/([A-Za-z0-9_]+)/)?.[1];
+        if (fromUrl) return fromUrl;
+        if (path.startsWith('/viewsolution/')) {
+            const link = document.querySelector('a[href*="/problems/"]')?.getAttribute('href');
+            return link?.match(/\/problems\/([A-Za-z0-9_]+)/)?.[1] || null;
         }
-
-        // 2. Fall back to MutationObserver if success state isn't already present
-        const observer = new MutationObserver((mutations) => {
-            for (const mutation of mutations) {
-                if (mutation.type === 'childList') {
-                    if (this.checkSuccess()) {
-                        console.log('CodeChef Correct Answer detected via mutation!');
-                        this.extractAndSend(onAccepted);
-                        observer.disconnect();
-                        setTimeout(() => this.startObserving(onAccepted), 5000);
-                        break;
-                    }
-                }
-            }
-        });
-
-        observer.observe(document.body, { childList: true, subtree: true });
+        return null;
     }
 
     private checkSuccess(): boolean {
@@ -55,24 +51,23 @@ export class CodeChefDetector implements IPlatformDetector {
 
     private extractAndSend(onAccepted: (submission: SubmissionData) => void): void {
         try {
-            const urlParts = window.location.pathname.split('/');
-            const problemSlug = urlParts[urlParts.length - 1] || 'Unknown';
-            const problemName = problemSlug; // Only use the problem code (CWC23QUALIF) as requested
+            const problemName = this.getProblemCode(); // Only use the problem code (CWC23QUALIF) as requested
+            if (!problemName) return;
 
             // Extract language
-            let language = 'Unknown';
+            let language = '';
             const langSelector = document.querySelector('[class*="language-select"], [class*="lang-select"]');
             if (langSelector && langSelector.textContent) {
                 language = langSelector.textContent.trim();
             } else {
                 // Fallback: search for language button containing common names
-                const buttons = Array.from(document.querySelectorAll('button, div'));
+                const buttons = Array.from(document.querySelectorAll('button, div, span'));
                 const foundLang = buttons.find(b => {
-                    const text = b.textContent?.trim().toLowerCase() || '';
-                    return ['c++', 'cpp', 'java', 'python', 'python3', 'c', 'c#', 'rust', 'go', 'golang'].includes(text);
+                    const text = b.textContent?.trim() || '';
+                    return text.length > 1 && text.length < 25 && normalizeLanguage(text) !== null;
                 });
                 if (foundLang) {
-                    language = foundLang.textContent?.trim() || 'Unknown';
+                    language = foundLang.textContent?.trim() || '';
                 }
             }
 
@@ -94,17 +89,13 @@ export class CodeChefDetector implements IPlatformDetector {
                 }
             }
 
-            // Fallback DOM code scraping (in case Monaco API call fails)
-            const codeLines = Array.from(document.querySelectorAll('.view-line'));
-            const fallbackCode = codeLines.map(line => line.textContent || '').join('\n');
-
             const submission: SubmissionData = {
                 platform: this.getPlatformName(),
                 problemName: problemName,
                 problemNumber: '', // Keep empty so folder name is exactly the problemCode
                 difficulty: difficulty,
-                language: language.toLowerCase(),
-                code: fallbackCode || `// Solution for ${problemName} on CodeChef`,
+                language,
+                code: '', // Filled in from the page's editor by the background script
                 submissionDate: new Date().toISOString(),
                 submissionUrl: window.location.href,
             };

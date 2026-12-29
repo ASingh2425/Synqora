@@ -10,6 +10,9 @@ function handleAcceptedSubmission(submission: SubmissionData) {
     chrome.runtime.sendMessage({
         type: 'SUBMISSION_ACCEPTED',
         payload: submission
+    }).catch((error) => {
+        // Happens when the extension was updated or reloaded while this tab stayed open
+        console.warn('Synqora: refresh this page to resume syncing.', error);
     });
 }
 

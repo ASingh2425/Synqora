@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Synqora - Sync LeetCode, CodeChef & HackerRank",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "description": "Sync accepted coding solutions from LeetCode, CodeChef, and HackerRank to your GitHub repository.",
   "permissions": [
     "storage",
@@ -12,7 +12,7 @@
   "host_permissions": [
     "*://*.github.com/*",
     "https://api.github.com/*",
-    "*://leetcode.com/problems/*",
+    "*://leetcode.com/*",
     "*://*.codechef.com/*",
     "*://*.hackerrank.com/*"
   ],
@@ -23,7 +23,7 @@
   "content_scripts": [
     {
       "matches": [
-        "*://leetcode.com/problems/*",
+        "*://leetcode.com/*",
         "*://*.codechef.com/*",
         "*://*.hackerrank.com/*"
       ],

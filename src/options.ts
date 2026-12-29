@@ -1,8 +1,6 @@
 import { GitHubAPI } from './github/api';
 import { GitHubAuth } from './github/auth';
-
-const DEFAULT_PROXY = 'https://dsa-extension.vercel.app';
-const DEFAULT_CLIENT_ID = 'Ov23lispAZRyPfHKOHGD';
+import { DEFAULT_CLIENT_ID, DEFAULT_PROXY, isOAuthToken, parseRepo, revokePageUrl } from './config';
 
 document.addEventListener('DOMContentLoaded', () => {
     const proxyInput = document.getElementById('github-proxy') as HTMLInputElement;
@@ -10,32 +8,45 @@ document.addEventListener('DOMContentLoaded', () => {
     const tokenInput = document.getElementById('github-token') as HTMLInputElement;
     const repoInput = document.getElementById('github-repo') as HTMLInputElement;
     const autoSyncCheckbox = document.getElementById('auto-sync') as HTMLInputElement;
-    const updateReadmeCheckbox = document.getElementById('update-readme') as HTMLInputElement;
     const saveBtn = document.getElementById('btn-save') as HTMLButtonElement;
     const authBtn = document.getElementById('btn-auth') as HTMLButtonElement;
+    const disconnectBtn = document.getElementById('btn-disconnect') as HTMLButtonElement;
+    const disconnectDialog = document.getElementById('disconnect-dialog') as HTMLDialogElement;
+    const repairSection = document.getElementById('repair-section') as HTMLElement;
+    const repairBtn = document.getElementById('btn-repair') as HTMLButtonElement;
+    const repairStatusEl = document.getElementById('repair-status') as HTMLParagraphElement;
+    const statusEl = document.getElementById('settings-status') as HTMLParagraphElement;
+    const accountEl = document.getElementById('account-status') as HTMLParagraphElement;
     const callbackEl = document.getElementById('oauth-callback') as HTMLElement;
-    
     const advancedWrapper = document.getElementById('advanced-wrapper') as HTMLDivElement;
 
     // Display the dynamic callback URL for copy-pasting
-    if (callbackEl) {
-        callbackEl.textContent = chrome.identity.getRedirectURL();
+    callbackEl.textContent = chrome.identity.getRedirectURL();
+
+    function showStatus(message: string, isError = false) {
+        statusEl.textContent = message;
+        statusEl.classList.toggle('error', isError);
+    }
+
+    function showAccount(connected: boolean, login?: string) {
+        accountEl.textContent = !connected ? 'Not connected to GitHub.' : login ? `Connected to GitHub as ${login}.` : 'Connected to GitHub.';
+        authBtn.textContent = connected ? 'Reconnect GitHub' : 'Authenticate with GitHub';
+        disconnectBtn.hidden = !connected;
+        repairSection.hidden = !connected;
     }
 
     // Load existing settings
     chrome.storage.sync.get(
-        ['github_proxy', 'github_client_id', 'github_token', 'github_repo', 'auto_sync', 'update_readme', 'dev_mode'],
+        ['github_proxy', 'github_client_id', 'github_token', 'github_owner', 'github_repo', 'auto_sync', 'dev_mode'],
         (items) => {
             // Show developer settings only if dev_mode is set to true in storage
-            if (items.dev_mode && advancedWrapper) {
-                advancedWrapper.style.display = 'block';
-            }
+            if (items.dev_mode) advancedWrapper.style.display = 'block';
             proxyInput.value = (items.github_proxy as string) || DEFAULT_PROXY;
             clientIdInput.value = (items.github_client_id as string) || DEFAULT_CLIENT_ID;
             if (items.github_token) tokenInput.value = items.github_token as string;
             if (items.github_repo) repoInput.value = items.github_repo as string;
             if (items.auto_sync !== undefined) autoSyncCheckbox.checked = items.auto_sync as boolean;
-            if (items.update_readme !== undefined) updateReadmeCheckbox.checked = items.update_readme as boolean;
+            showAccount(!!items.github_token, items.github_owner as string);
         }
     );
 
@@ -43,93 +54,111 @@ document.addEventListener('DOMContentLoaded', () => {
     authBtn.addEventListener('click', async () => {
         const proxyUrl = proxyInput.value.trim();
         const clientId = clientIdInput.value.trim();
-        const fallbackToken = tokenInput.value.trim();
 
-        const originalText = authBtn.textContent;
         authBtn.textContent = 'Authenticating...';
         authBtn.disabled = true;
-
-        let authenticatedUser = null;
-        let token = fallbackToken;
+        showStatus('');
 
         try {
             // If OAuth settings are provided, run OAuth flow
-            if (proxyUrl && clientId) {
-                token = await GitHubAuth.authenticate(proxyUrl, clientId);
-                tokenInput.value = token; // Populate token box with returned token
-            }
-
+            const token = proxyUrl && clientId
+                ? await GitHubAuth.authenticate(proxyUrl, clientId)
+                : tokenInput.value.trim();
             if (!token) {
-                alert('Please enter a Personal Access Token or configure OAuth settings (Proxy URL and Client ID).');
-                authBtn.textContent = originalText;
-                authBtn.disabled = false;
-                return;
+                throw new Error('Enter a Personal Access Token or configure the OAuth settings (Proxy URL and Client ID).');
             }
 
-            const api = new GitHubAPI(token);
-            authenticatedUser = await api.getUser();
-            
-            authBtn.textContent = `Authenticated as ${authenticatedUser.login}`;
-            authBtn.classList.add('success');
-            
-            // Auto-save the credentials
-            chrome.storage.sync.set({ 
-                github_token: token,
-                github_owner: authenticatedUser.login
-            });
+            const user = await new GitHubAPI(token).getUser();
+            tokenInput.value = token;
+            await chrome.storage.sync.set({ github_token: token, github_owner: user.login });
+            showAccount(true, user.login);
+            showStatus(repoInput.value.trim() ? '' : 'Now enter a repository name and save.');
         } catch (error: any) {
-            authBtn.textContent = 'Authentication Failed';
-            authBtn.style.backgroundColor = '#ef4444';
-            alert(`Authentication failed: ${error.message || error}`);
             console.error('Authentication error:', error);
+            const items = await chrome.storage.sync.get(['github_token', 'github_owner']);
+            showAccount(!!items.github_token, items.github_owner as string);
+            showStatus(`Authentication failed: ${error.message || error}`, true);
         } finally {
-            setTimeout(() => {
-                if (authBtn.textContent !== `Authenticated as ${authenticatedUser?.login}`) {
-                    authBtn.textContent = originalText;
-                }
-                authBtn.disabled = false;
-                authBtn.classList.remove('success');
-                authBtn.style.backgroundColor = '';
-            }, 3000);
+            authBtn.disabled = false;
         }
     });
 
-    // Save settings
-    saveBtn.addEventListener('click', () => {
-        const proxy = proxyInput.value.trim();
-        const clientId = clientIdInput.value.trim();
-        const token = tokenInput.value.trim();
-        const repo = repoInput.value.trim();
-        const autoSync = autoSyncCheckbox.checked;
-        const updateReadme = updateReadmeCheckbox.checked;
+    // Disconnect: revoke on GitHub, then forget everything stored about the account
+    disconnectBtn.addEventListener('click', () => disconnectDialog.showModal());
+    disconnectDialog.addEventListener('close', async () => {
+        if (disconnectDialog.returnValue !== 'confirm') return;
+        disconnectDialog.returnValue = '';
+        disconnectBtn.disabled = true;
+        disconnectBtn.textContent = 'Disconnecting...';
 
-        // Extract owner and repo
-        let owner = '';
-        let repoName = repo;
-        if (repo.includes('/')) {
-            [owner, repoName] = repo.split('/');
+        const items = await chrome.storage.sync.get(['github_token', 'github_client_id', 'github_proxy']);
+        const token = items.github_token as string;
+        const revoked = await GitHubAuth.revoke((items.github_proxy as string) || DEFAULT_PROXY, token);
+
+        await chrome.storage.sync.remove(['github_token', 'github_owner', 'github_repo']);
+        await chrome.storage.local.remove(['offline_submissions', 'synced_submissions', 'last_sync', 'debug_logs']);
+
+        tokenInput.value = '';
+        repoInput.value = '';
+        disconnectBtn.disabled = false;
+        disconnectBtn.textContent = 'Disconnect GitHub';
+        showAccount(false);
+
+        if (revoked) {
+            showStatus('Disconnected. Synqora no longer has access to your GitHub account.');
+        } else if (isOAuthToken(token)) {
+            showStatus('Signed out of this browser. To finish, press "Revoke access" on the GitHub page that just opened.');
+            chrome.tabs.create({ url: revokePageUrl(items.github_client_id as string) });
+        } else {
+            showStatus('Signed out of this browser. Delete your personal access token on GitHub if you no longer need it.');
+        }
+    });
+
+    // Give solutions saved as .txt by older versions their real extension
+    repairBtn.addEventListener('click', async () => {
+        repairBtn.disabled = true;
+        repairBtn.textContent = 'Fixing...';
+        repairStatusEl.textContent = '';
+        const result = await chrome.runtime.sendMessage({ type: 'REPAIR_FILES' })
+            .catch((error) => ({ ok: false, error: error.message }));
+        repairBtn.disabled = false;
+        repairBtn.textContent = 'Fix .txt Files';
+        repairStatusEl.classList.toggle('error', !result.ok);
+        if (!result.ok) {
+            repairStatusEl.textContent = result.error;
+            return;
+        }
+        const count = result.renamed === 1 ? '1 file' : `${result.renamed} files`;
+        const lines = [result.renamed ? `Fixed ${count}.` : 'No files needed renaming.'];
+        if (result.noCode.length) lines.push(`These have no code saved, so please submit them again: ${result.noCode.join(', ')}.`);
+        if (result.unknown.length) lines.push(`Left unchanged, language unclear: ${result.unknown.join(', ')}.`);
+        repairStatusEl.textContent = lines.join(' ');
+    });
+
+    // Save settings
+    saveBtn.addEventListener('click', async () => {
+        const { github_owner } = await chrome.storage.sync.get(['github_owner']);
+        const typed = repoInput.value.trim();
+        const target = parseRepo(typed, (github_owner as string) || '');
+        if (typed && !target) {
+            showStatus('That repository name is not valid. Use "repository" or "username/repository".', true);
+            return;
         }
 
-        chrome.storage.sync.set(
-            {
-                github_proxy: proxy,
-                github_client_id: clientId,
-                github_token: token,
-                github_repo: repo,
-                github_owner: owner,
-                auto_sync: autoSync,
-                update_readme: updateReadme
-            },
-            () => {
-                const originalText = saveBtn.textContent;
-                saveBtn.textContent = 'Saved!';
-                saveBtn.classList.add('success');
-                setTimeout(() => {
-                    saveBtn.textContent = originalText;
-                    saveBtn.classList.remove('success');
-                }, 2000);
-            }
-        );
+        const repo = target ? [target.owner, target.repo].filter(Boolean).join('/') : '';
+        const token = tokenInput.value.trim();
+        await chrome.storage.sync.set({
+            github_proxy: proxyInput.value.trim(),
+            github_client_id: clientIdInput.value.trim(),
+            github_repo: repo,
+            auto_sync: autoSyncCheckbox.checked,
+            ...(token ? { github_token: token } : {})
+        });
+        repoInput.value = repo;
+        showStatus('');
+
+        saveBtn.textContent = 'Saved!';
+        setTimeout(() => { saveBtn.textContent = 'Save Settings'; }, 2000);
     });
 
     // Generate animated background icons (LeetCode, HackerRank, CodeChef)
